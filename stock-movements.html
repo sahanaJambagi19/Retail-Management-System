@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock movements · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="page-head"><h1>Stock movement history</h1><div class="d-flex gap-2 flex-wrap"></div></div>
+
+<div class="card"><div class="toolbar">
+  <div class="picker-wrap" style="min-width:260px"><input id="pq" class="form-control" placeholder="Filter by product…" autocomplete="off"></div>
+  <select id="type" class="form-select"><option value="">All movement types</option></select>
+  <input type="date" id="from" class="form-control"><input type="date" id="to" class="form-control">
+  <button class="btn btn-light" id="clear">Clear</button></div><div id="grid"></div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Stock movements', roles: Layout.ROLES.STOCK }).then(() => {
+  const $ = UI.$; let pid = '';
+  ['PURCHASE_RECEIPT','SALE','RETURN_RESTOCK','VOID_RESTOCK','OPENING','ADJUSTMENT_ADD','ADJUSTMENT_REDUCE','ADJUSTMENT_SET','DAMAGE','EXPIRED','TRANSFER_IN','TRANSFER_OUT'].forEach(t => $('#type').insertAdjacentHTML('beforeend', `<option value="${t}">${t.replace(/_/g, ' ')}</option>`));
+  const g = UI.grid({ el: '#grid', url: '/api/inventory/movements', empty: 'No stock movements for these filters', pageSize: 15,
+    params: () => ({ productId: pid, type: $('#type').value, from: $('#from').value, to: $('#to').value }),
+    columns: [
+      { title: 'Date', render: m => UI.dt(m.createdAt) },
+      { title: 'Product', render: m => `<b>${UI.esc(m.productName)}</b><br><small class="text-muted">${UI.esc(m.sku)} · ${UI.esc(m.branchName)}</small>` },
+      { title: 'Type', render: m => `<span class="badge text-bg-light border">${UI.esc(m.movementType.replace(/_/g, ' '))}</span>` },
+      { title: 'Previous', class: 'text-end', render: m => m.previousQuantity },
+      { title: 'Change', class: 'text-end', render: m => `<b class="${m.changedQuantity > 0 ? 'text-success' : 'text-danger'}">${m.changedQuantity > 0 ? '+' : ''}${m.changedQuantity}</b>` },
+      { title: 'New', class: 'text-end', render: m => m.newQuantity },
+      { title: 'User', render: m => UI.esc(m.username) },
+      { title: 'Reference', render: m => m.referenceType ? `${UI.esc(m.referenceType)} #${m.referenceId || ''}` : '—' },
+      { title: 'Remarks', render: m => UI.esc(m.remarks || '') }] });
+  UI.attachPicker($('#pq'), null, p => { pid = p.id; g.reload(); });
+  $('#pq').addEventListener('input', () => { if (!$('#pq').value) { pid = ''; g.reload(); } });
+  ['#type', '#from', '#to'].forEach(s => $(s).onchange = () => g.reload());
+  $('#clear').onclick = () => { pid = ''; $('#pq').value = ''; $('#type').value = ''; $('#from').value = ''; $('#to').value = ''; g.reload(); };
+});
+</script>
+</body></html>

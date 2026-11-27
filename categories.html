@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Categories · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="page-head"><h1>Categories</h1><div class="d-flex gap-2 flex-wrap"><button class="btn btn-primary d-none" id="add"><i class="bi bi-plus-lg"></i> Add category</button></div></div>
+
+<div class="card"><div class="toolbar"><input id="q" class="form-control" placeholder="Search categories…"></div>
+<div class="table-responsive"><table class="table table-hover mb-0"><thead><tr><th>Name</th><th>Description</th><th class="text-end">Products</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table></div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Categories', roles: Layout.ROLES.STOCK }).then(() => {
+  const admin = Layout.has('SUPER_ADMIN', 'ADMIN'); let cats = [];
+  if (admin) document.getElementById('add').classList.remove('d-none');
+  const fields = [{ name: 'name', label: 'Name', required: true, maxlength: 100 }, { name: 'description', label: 'Description', type: 'textarea', maxlength: 300 }, { name: 'active', label: 'Active', type: 'checkbox' }];
+  async function load() {
+    try { cats = await API.get('/api/categories' + API.qs({ q: document.getElementById('q').value })); } catch (e) { return UI.error(e); }
+    document.getElementById('rows').innerHTML = cats.length ? cats.map(c => `<tr><td class="fw-semibold">${UI.esc(c.name)}</td><td>${UI.esc(c.description || '—')}</td>
+      <td class="text-end"><a href="products.html?q=" class="text-decoration-none">${c.productCount}</a></td><td>${UI.badge(c.active ? 'ACTIVE' : 'INACTIVE')}</td>
+      <td class="text-end text-nowrap">${admin ? `<button class="btn btn-sm btn-light" data-act="edit" data-id="${c.id}"><i class="bi bi-pencil"></i></button> <button class="btn btn-sm btn-light text-danger" data-act="del" data-id="${c.id}"><i class="bi bi-trash"></i></button>` : ''}</td></tr>`).join('')
+      : '<tr><td colspan="5" class="text-center text-muted py-5">No categories yet</td></tr>';
+  }
+  document.getElementById('q').oninput = UI.debounce(load, 300);
+  document.getElementById('add').onclick = async () => { if (await UI.form({ title: 'Add category', fields, values: { active: true }, onSubmit: v => API.post('/api/categories', v) })) { UI.ok('Category added'); load(); } };
+  document.getElementById('rows').onclick = async (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return; const c = cats.find(x => x.id == b.dataset.id);
+    if (b.dataset.act === 'edit') { if (await UI.form({ title: 'Edit category', fields, values: c, onSubmit: v => API.put('/api/categories/' + c.id, v) })) { UI.ok('Category updated'); load(); } return; }
+    if (c.productCount === 0) {
+      if (await UI.confirm({ title: 'Delete category', message: `Delete "${c.name}"?`, danger: true, okText: 'Delete' })) { try { await API.del('/api/categories/' + c.id); UI.ok('Category deleted'); load(); } catch (err) { UI.error(err); } }
+    } else {
+      const others = cats.filter(x => x.id !== c.id).map(x => ({ value: x.id, label: x.name }));
+      if (!others.length) return UI.toast('Create another category first so the products can be moved', 'warning');
+      if (await UI.form({ title: 'Delete category', submitText: 'Move products & delete', intro: `<div class="alert alert-warning">"${UI.esc(c.name)}" contains <b>${c.productCount}</b> product(s). Choose where to move them.</div>`,
+        fields: [{ name: 'to', label: 'Move products to', type: 'select', options: others, required: true }], onSubmit: v => API.del(`/api/categories/${c.id}?reassignTo=${v.to}`) })) { UI.ok('Category deleted'); load(); }
+    }
+  };
+  load();
+});
+</script>
+</body></html>

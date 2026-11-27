@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Purchase order · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="page-head"><h1><span id="ttl">New purchase order</span></h1><div class="d-flex gap-2 flex-wrap"><span id="actions" class="d-flex gap-2 flex-wrap"></span><a class="btn btn-light" href="purchases.html"><i class="bi bi-arrow-left"></i> Back</a></div></div>
+
+<div id="meta" class="mb-3"></div>
+<div class="card mb-3"><div class="card-body row g-3" id="hdr"></div></div>
+<div class="card"><div class="card-header d-flex justify-content-between align-items-center">Items<span id="adder" class="d-flex gap-2 align-items-center"><div class="picker-wrap"><input class="form-control form-control-sm" id="pp" placeholder="Search product to add…" autocomplete="off" style="width:280px"></div></span></div>
+<div class="table-responsive"><table class="table mb-0"><thead id="thead"></thead><tbody id="items"></tbody></table></div>
+<div class="card-body border-top"><div class="row justify-content-end"><div class="col-md-4 totals" id="totals"></div></div></div></div>
+<div class="mt-3" id="foot"></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Purchase order', roles: Layout.ROLES.STOCK }).then(async () => {
+  const $ = UI.$, id = UI.params().id, mgmt = Layout.has('SUPER_ADMIN', 'ADMIN', 'MANAGER');
+  let po = null, items = [], editable = true;
+  const sup = (await API.get('/api/suppliers?size=100&status=ACTIVE&sort=companyName,asc')).content;
+  const calc = () => { let sub = 0, tax = 0; items.forEach(i => { const n = Math.round(i.quantity * i.unitPrice * 100) / 100; sub += n; tax += Math.round(n * i.taxPercent) / 100; }); return { sub, tax, total: sub + tax }; };
+  function drawTotals() { const t = po && !editable ? { sub: po.subtotal, tax: po.taxTotal, total: po.totalAmount } : calc();
+    $('#totals').innerHTML = `<div class="d-flex justify-content-between"><span>Subtotal</span><b>${UI.money(t.sub)}</b></div><div class="d-flex justify-content-between"><span>Tax</span><b>${UI.money(t.tax)}</b></div><div class="d-flex justify-content-between fs-5"><span>Total</span><b>${UI.money(t.total)}</b></div>` + (po && !editable ? `<div class="d-flex justify-content-between text-muted"><span>Paid</span><span>${UI.money(po.amountPaid)}</span></div><div class="d-flex justify-content-between"><span>Balance</span><b class="text-danger">${UI.money(po.balance)}</b></div>` : ''); }
+  function drawItems() {
+    if (editable) {
+      $('#thead').innerHTML = '<tr><th>Product</th><th style="width:110px">Qty</th><th style="width:140px">Unit price</th><th style="width:100px">Tax %</th><th class="text-end">Line total</th><th></th></tr>';
+      $('#items').innerHTML = items.length ? items.map((i, k) => `<tr><td><b>${UI.esc(i.name)}</b><br><small class="text-muted">${UI.esc(i.sku)}</small></td>
+        <td><input type="number" class="form-control form-control-sm" data-k="${k}" data-f="quantity" min="1" step="1" value="${i.quantity}"></td><td><input type="number" class="form-control form-control-sm" data-k="${k}" data-f="unitPrice" min="0" step="0.01" value="${i.unitPrice}"></td>
+        <td><input type="number" class="form-control form-control-sm" data-k="${k}" data-f="taxPercent" min="0" max="100" step="0.01" value="${i.taxPercent}"></td><td class="text-end">${UI.money(i.quantity * i.unitPrice)}</td>
+        <td class="text-end"><button class="btn btn-sm btn-light text-danger" data-del="${k}"><i class="bi bi-x-lg"></i></button></td></tr>`).join('') : '<tr><td colspan="6" class="text-center text-muted py-4">Search a product above to add it</td></tr>';
+    } else {
+      $('#thead').innerHTML = '<tr><th>Product</th><th class="text-end">Ordered</th><th class="text-end">Received</th><th class="text-end">Outstanding</th><th class="text-end">Unit price</th><th class="text-end">Tax %</th><th class="text-end">Line total</th></tr>';
+      $('#items').innerHTML = po.items.map(i => `<tr><td><b>${UI.esc(i.productName)}</b><br><small class="text-muted">${UI.esc(i.sku)}</small></td><td class="text-end">${i.quantityOrdered}</td><td class="text-end">${i.quantityReceived}</td><td class="text-end">${i.outstanding}</td><td class="text-end">${UI.money(i.unitPrice)}</td><td class="text-end">${i.taxPercent}%</td><td class="text-end">${UI.money(i.lineTotal)}</td></tr>`).join('');
+    }
+    drawTotals();
+  }
+  $('#items').addEventListener('input', (e) => { const t = e.target; if (t.dataset.f) { items[t.dataset.k][t.dataset.f] = Number(t.value) || 0; const row = t.closest('tr'); row.children[4].textContent = UI.money(items[t.dataset.k].quantity * items[t.dataset.k].unitPrice); drawTotals(); } });
+  $('#items').addEventListener('click', (e) => { const b = e.target.closest('[data-del]'); if (b) { items.splice(b.dataset.del, 1); drawItems(); } });
+  UI.attachPicker($('#pp'), null, p => { if (items.find(i => i.productId === p.id)) UI.toast('Already in the order', 'warning'); else items.push({ productId: p.id, name: p.name, sku: p.sku, quantity: 1, unitPrice: p.purchasePrice, taxPercent: p.taxPercent }); $('#pp').value = ''; drawItems(); });
+  function drawHeader() {
+    if (editable) {
+      $('#hdr').innerHTML = `<div class="col-md-5"><label class="form-label">Supplier *</label><select class="form-select" id="h-sup"><option value="">Select supplier…</option>${sup.map(s => `<option value="${s.id}" ${po && po.supplierId === s.id ? 'selected' : ''}>${UI.esc(s.companyName)}</option>`).join('')}</select></div>
+        <div class="col-md-3"><label class="form-label">Expected date</label><input type="date" class="form-control" id="h-date" value="${po && po.expectedDate || ''}"></div><div class="col-md-4"><label class="form-label">Remarks</label><input class="form-control" id="h-rem" maxlength="300" value="${UI.esc(po && po.remarks || '')}"></div>`;
+    } else {
+      $('#hdr').innerHTML = `<div class="col-md-3"><small class="text-muted d-block">Supplier</small><b>${UI.esc(po.supplierName)}</b></div><div class="col-md-3"><small class="text-muted d-block">Created</small>${UI.dt(po.createdAt)} by ${UI.esc(po.createdBy)}</div>
+        <div class="col-md-3"><small class="text-muted d-block">Approved by</small>${UI.esc(po.approvedBy || '—')}</div><div class="col-md-3"><small class="text-muted d-block">Expected</small>${UI.date(po.expectedDate)}</div><div class="col-12"><small class="text-muted">Remarks:</small> ${UI.esc(po.remarks || '—')}</div>`;
+    }
+  }
+  const payload = () => ({ supplierId: Number($('#h-sup').value) || null, expectedDate: $('#h-date').value || null, remarks: $('#h-rem').value || null,
+    items: items.map(i => ({ productId: i.productId, quantity: i.quantity, unitPrice: i.unitPrice, taxPercent: i.taxPercent })) });
+  async function save(then) {
+    const p = payload(); if (!p.supplierId) return UI.toast('Select a supplier', 'warning'); if (!p.items.length) return UI.toast('Add at least one product', 'warning');
+    if (p.items.some(i => !(i.quantity >= 1) || i.unitPrice < 0)) return UI.toast('Check quantities and prices', 'warning');
+    try { const r = po ? await API.put('/api/purchases/' + po.id, p) : await API.post('/api/purchases', p); UI.ok('Purchase order saved'); if (then) await then(r); else location.href = 'purchase-details.html?id=' + r.id; } catch (e) { UI.error(e); }
+  }
+  async function act(path, body, msg) { try { await API.post(`/api/purchases/${po.id}/${path}`, body); UI.ok(msg); location.reload(); } catch (e) { UI.error(e); } }
+  function drawActions() {
+    const a = [], st = po && po.status;
+    if (editable) { a.push('<button class="btn btn-primary" id="b-save"><i class="bi bi-save"></i> Save draft</button>'); if (po && mgmt) a.push('<button class="btn btn-success" id="b-approve"><i class="bi bi-check2-circle"></i> Save & approve</button>'); }
+    if (po) { a.push(`<a class="btn btn-outline-secondary" target="_blank" href="/api/purchases/${po.id}/pdf"><i class="bi bi-file-earmark-pdf"></i> PDF</a>`);
+      if (['ORDERED', 'PARTIALLY_RECEIVED'].includes(st)) a.push('<button class="btn btn-success" id="b-recv"><i class="bi bi-box-arrow-in-down"></i> Receive stock</button>');
+      if (mgmt && ['ORDERED', 'PARTIALLY_RECEIVED', 'RECEIVED'].includes(st) && po.balance > 0) a.push('<button class="btn btn-outline-primary" id="b-pay"><i class="bi bi-cash"></i> Record payment</button>');
+      if (mgmt && ['DRAFT', 'ORDERED'].includes(st) && po.items.every(i => i.quantityReceived === 0)) a.push('<button class="btn btn-outline-danger" id="b-cancel">Cancel order</button>'); }
+    $('#actions').innerHTML = a.join('');
+    const on = (i, f) => { const el = $('#' + i); if (el) el.onclick = f; };
+    on('b-save', () => save());
+    on('b-approve', () => save(async () => { await API.post(`/api/purchases/${po.id}/order`); location.reload(); }));
+    on('b-cancel', async () => { if (await UI.confirm({ title: 'Cancel purchase order', message: 'This cannot be undone.', danger: true, okText: 'Cancel order' })) act('cancel', {}, 'Order cancelled'); });
+    on('b-pay', async () => { if (await UI.form({ title: 'Record payment to supplier', fields: [{ name: 'amount', label: `Amount (balance ${UI.money(po.balance)})`, type: 'number', min: 0.01, max: po.balance, step: 0.01, required: true }], onSubmit: v => API.post(`/api/purchases/${po.id}/payments`, v) })) { UI.ok('Payment recorded'); location.reload(); } });
+    on('b-recv', async () => {
+      const open = po.items.filter(i => i.outstanding > 0);
+      if (await UI.form({ title: 'Receive stock', submitText: 'Receive', size: 'modal-lg', intro: '<p class="text-muted small">Enter the quantity actually received. Stock increases only for what you receive here.</p>',
+        fields: open.map(i => ({ name: 'q' + i.id, label: `${i.productName} (outstanding ${i.outstanding})`, type: 'number', min: 0, max: i.outstanding, step: 1, value: i.outstanding, col: 6 })).concat([{ name: 'remarks', label: 'Remarks (delivery note no., etc.)', maxlength: 300 }]),
+        onSubmit: v => { const lines = open.filter(i => v['q' + i.id] > 0).map(i => ({ purchaseItemId: i.id, quantity: v['q' + i.id] })); if (!lines.length) throw new ApiError(400, 'x', 'Enter a quantity for at least one item'); return API.post(`/api/purchases/${po.id}/receive`, { items: lines, remarks: v.remarks }); } })) { UI.ok('Stock received'); location.reload(); }
+    });
+  }
+  if (id) {
+    try { po = await API.get('/api/purchases/' + id); } catch (e) { return UI.error(e); }
+    $('#ttl').innerHTML = `${UI.esc(po.purchaseNo)} ${UI.badge(po.status)}`;
+    editable = po.status === 'DRAFT';
+    items = po.items.map(i => ({ productId: i.productId, name: i.productName, sku: i.sku, quantity: i.quantityOrdered, unitPrice: i.unitPrice, taxPercent: i.taxPercent }));
+  }
+  if (!editable) $('#adder').classList.add('d-none');
+  if (editable && !po) $('#actions').innerHTML = '';
+  drawHeader(); drawItems(); drawActions();
+  if (!po) { $('#foot').innerHTML = '<div class="alert alert-info">Save the order as a draft first. A manager then approves it, and stock is added only when goods are received.</div>'; }
+});
+</script>
+</body></html>

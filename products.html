@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Products · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="page-head"><h1>Products</h1><div class="d-flex gap-2 flex-wrap"><a class="btn btn-primary d-none" id="add" href="product-form.html"><i class="bi bi-plus-lg"></i> Add product</a></div></div>
+
+<div class="card"><div class="toolbar">
+  <input id="q" class="form-control" placeholder="Search name, SKU or barcode…" style="min-width:260px">
+  <select id="cat" class="form-select"><option value="">All categories</option></select>
+  <select id="st" class="form-select"><option value="">Any status</option><option>ACTIVE</option><option>INACTIVE</option></select>
+</div><div id="grid"></div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Products', roles: Layout.ROLES.STOCK }).then(async () => {
+  const admin = Layout.has('SUPER_ADMIN', 'ADMIN');
+  if (admin) document.getElementById('add').classList.remove('d-none');
+  const $ = UI.$;
+  try { (await API.get('/api/categories')).forEach(c => $('#cat').insertAdjacentHTML('beforeend', `<option value="${c.id}">${UI.esc(c.name)}</option>`)); } catch (e) { UI.error(e); }
+  $('#q').value = UI.params().q || '';
+  const g = UI.grid({ el: '#grid', url: '/api/products', sort: 'id,desc', empty: 'No products match your filters',
+    params: () => ({ q: $('#q').value, categoryId: $('#cat').value, status: $('#st').value }),
+    columns: [
+      { title: 'Product', sort: 'name', render: p => `<div class="d-flex align-items-center gap-2">${p.imageUrl ? `<img class="thumb" src="${UI.esc(p.imageUrl)}" alt="">` : '<div class="thumb d-flex align-items-center justify-content-center text-primary"><i class="bi bi-box"></i></div>'}<div><div class="fw-semibold">${UI.esc(p.name)}</div><small class="text-muted">${UI.esc(p.brandName || '')}</small></div></div>` },
+      { title: 'SKU / Barcode', sort: 'sku', render: p => `${UI.esc(p.sku)}<br><small class="text-muted">${UI.esc(p.barcode || '—')}</small>` },
+      { title: 'Category', render: p => UI.esc(p.categoryName) },
+      { title: 'Price', sort: 'sellingPrice', class: 'text-end', render: p => `${UI.money(p.sellingPrice)}<br><small class="text-muted">cost ${UI.money(p.purchasePrice)} · ${p.profitMargin}%</small>` },
+      { title: 'Stock', class: 'text-end', render: p => `<span class="${p.currentStock <= 0 ? 'text-danger' : p.currentStock <= p.minStock ? 'text-warning' : ''} fw-semibold">${UI.num(p.currentStock)}</span> <small class="text-muted">${UI.esc(p.unit)}</small>` },
+      { title: 'Status', render: p => UI.badge(p.status) },
+      { title: '', class: 'text-end text-nowrap', render: p => `<button class="btn btn-sm btn-light" data-act="view" data-id="${p.id}" title="Details"><i class="bi bi-eye"></i></button>` +
+        (admin ? ` <a class="btn btn-sm btn-light" href="product-form.html?id=${p.id}" title="Edit"><i class="bi bi-pencil"></i></a>` + (p.status === 'ACTIVE' ? ` <button class="btn btn-sm btn-light text-danger" data-act="off" data-id="${p.id}" title="Deactivate"><i class="bi bi-slash-circle"></i></button>` : '') : '') },
+    ] });
+  ['#cat', '#st'].forEach(s => $(s).onchange = () => g.reload());
+  $('#q').oninput = UI.debounce(() => g.reload(), 300);
+  document.getElementById('grid').onclick = async (e) => {
+    const b = e.target.closest('[data-act]'); if (!b) return;
+    const p = g.rows().find(x => x.id == b.dataset.id);
+    if (b.dataset.act === 'view') {
+      UI.modal(`<div class="modal-header"><h5 class="modal-title">${UI.esc(p.name)}</h5><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body">
+        ${p.imageUrl ? `<img src="${UI.esc(p.imageUrl)}" class="img-fluid rounded mb-3" style="max-height:200px" alt="">` : ''}
+        <table class="table table-sm"><tbody>
+        <tr><th>SKU</th><td>${UI.esc(p.sku)}</td></tr><tr><th>Barcode</th><td>${UI.esc(p.barcode || '—')}</td></tr><tr><th>Category</th><td>${UI.esc(p.categoryName)}</td></tr><tr><th>Brand</th><td>${UI.esc(p.brandName || '—')}</td></tr>
+        <tr><th>Selling price</th><td>${UI.money(p.sellingPrice)}</td></tr><tr><th>Purchase price</th><td>${UI.money(p.purchasePrice)}</td></tr><tr><th>Tax</th><td>${p.taxPercent}%</td></tr>
+        <tr><th>Profit margin</th><td>${p.profitMargin}%</td></tr><tr><th>Stock</th><td>${p.currentStock} ${UI.esc(p.unit)} (minimum ${p.minStock})</td></tr>
+        <tr><th>Expiry</th><td>${p.perishable ? UI.date(p.expiryDate) : 'Not perishable'}</td></tr><tr><th>Status</th><td>${UI.badge(p.status)}</td></tr>
+        <tr><th>Description</th><td>${UI.esc(p.description || '—')}</td></tr><tr><th>Updated</th><td>${UI.dt(p.updatedAt)}</td></tr></tbody></table></div>`);
+    } else if (await UI.confirm({ title: 'Deactivate product', message: `Deactivate "${p.name}"? It will no longer be sold, but its history is kept.`, danger: true, okText: 'Deactivate' })) {
+      try { await API.del('/api/products/' + p.id); UI.ok('Product deactivated'); g.reload(false); } catch (err) { UI.error(err); }
+    }
+  };
+});
+</script>
+</body></html>

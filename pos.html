@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Point of Sale · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="pos-grid">
+ <div>
+  <div class="card mb-3"><div class="card-body d-flex flex-wrap gap-2">
+    <div class="flex-grow-1 position-relative"><i class="bi bi-upc-scan position-absolute" style="left:12px;top:11px;color:#9ca3af"></i><input id="q" class="form-control form-control-lg ps-5" placeholder="Scan barcode or search name / SKU, then press Enter" autocomplete="off" autofocus></div>
+    <select id="cat" class="form-select form-select-lg" style="max-width:220px"><option value="">All categories</option></select></div></div>
+  <div id="tiles" class="product-tiles"></div>
+ </div>
+ <div class="cart-box"><div class="card"><div class="card-header d-flex justify-content-between"><span><i class="bi bi-cart3"></i> Current sale</span><button class="btn btn-sm btn-light text-danger" id="clear">Clear</button></div>
+  <div class="card-body">
+   <div class="d-flex align-items-center justify-content-between mb-2 p-2 bg-light rounded"><div><small class="text-muted d-block">Customer</small><b id="cust-name">Guest checkout</b><small id="cust-extra" class="text-muted d-block"></small></div><div class="d-flex gap-1"><button class="btn btn-sm btn-outline-primary" id="cust-btn">Select</button><button class="btn btn-sm btn-light d-none" id="cust-clear"><i class="bi bi-x"></i></button></div></div>
+   <div class="cart-lines mb-2" id="lines"><div class="text-center text-muted py-4">Cart is empty</div></div>
+   <div class="row g-2 mb-2"><div class="col-7"><div class="input-group input-group-sm"><input id="coupon" class="form-control" placeholder="Coupon code"><button class="btn btn-outline-primary" id="coupon-btn">Apply</button></div></div>
+    <div class="col-5"><div class="input-group input-group-sm"><input id="disc" type="number" min="0" max="100" step="0.5" class="form-control" placeholder="Disc %"><span class="input-group-text">%</span></div></div>
+    <div class="col-12 d-none" id="pts-row"><div class="input-group input-group-sm"><span class="input-group-text">Redeem points</span><input id="pts" type="number" min="0" step="1" class="form-control" placeholder="0"><span class="input-group-text" id="pts-max"></span></div></div></div>
+   <div id="coupon-tag" class="mb-2"></div>
+   <div class="totals" id="totals"></div>
+   <button class="btn btn-success btn-lg w-100 mt-3" id="pay" disabled><i class="bi bi-credit-card"></i> Pay</button>
+  </div></div></div>
+</div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Point of Sale', roles: Layout.ROLES.SELL }).then(async () => {
+  const $ = UI.$; let cart = [], customer = null, coupon = '', quote = null, store = {};
+  API.get('/api/settings').then(s => { store = s; }).catch(() => { });
+  try { (await API.get('/api/categories?activeOnly=true')).forEach(c => $('#cat').insertAdjacentHTML('beforeend', `<option value="${c.id}">${UI.esc(c.name)}</option>`)); } catch (e) { /* ignore */ }
+  $('#q').value = UI.params().q || '';
+
+  async function loadTiles() {
+    try {
+      const list = await API.get('/api/products/search' + API.qs({ q: $('#q').value, categoryId: $('#cat').value, size: 60 }));
+      $('#tiles').innerHTML = list.length ? list.map((p, i) => `<button class="tile ${p.currentStock <= 0 ? 'out' : ''}" data-i="${i}"><div class="nm">${UI.esc(p.name)}</div><div class="pr">${UI.money(p.sellingPrice)}</div><small class="${p.currentStock <= p.minStock ? 'text-danger' : 'text-muted'}">${p.currentStock <= 0 ? 'Out of stock' : p.currentStock + ' ' + UI.esc(p.unit) + ' left'}</small></button>`).join('')
+        : '<div class="text-muted p-4">No products found</div>';
+      $('#tiles').onclick = (e) => { const t = e.target.closest('.tile'); if (t) add(list[t.dataset.i]); };
+    } catch (e) { UI.error(e); }
+  }
+  function add(p) {
+    const line = cart.find(l => l.productId === p.id);
+    if (p.currentStock <= 0) return UI.toast(p.name + ' is out of stock', 'warning');
+    if (line) { if (line.qty + 1 > p.currentStock) return UI.toast(`Only ${p.currentStock} in stock`, 'warning'); line.qty++; line.available = p.currentStock; }
+    else cart.push({ productId: p.id, name: p.name, price: p.sellingPrice, qty: 1, available: p.currentStock });
+    requote();
+  }
+  const scan = async () => {   // Enter: try an exact barcode/SKU match first (scanner behaviour), else just search
+    const v = $('#q').value.trim(); if (!v) return;
+    try { const p = await API.get('/api/products/code/' + encodeURIComponent(v)); add(p); $('#q').value = ''; loadTiles(); } catch (e) { loadTiles(); }
+  };
+  $('#q').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); scan(); } };
+  $('#q').oninput = UI.debounce(loadTiles, 300); $('#cat').onchange = loadTiles;
+
+  const body = () => ({ customerId: customer ? customer.id : null, couponCode: coupon || null, manualDiscountPercent: Number($('#disc').value) || null,
+    redeemPoints: Number($('#pts').value) || null, items: cart.map(l => ({ productId: l.productId, quantity: l.qty })) });
+  let seq = 0;
+  async function requote() {
+    drawLines();
+    if (!cart.length) { quote = null; return drawTotals(); }
+    const my = ++seq;
+    try { const q = await API.post('/api/pos/quote', body()); if (my !== seq) return; quote = q; q.lines.forEach(ql => { const l = cart.find(c => c.productId === ql.productId); if (l) l.available = ql.available; }); drawLines(); drawTotals(); }
+    catch (e) {
+      if (my !== seq) return;
+      if (e.code === 'INVALID_COUPON') { UI.toast(e.message, 'danger'); coupon = ''; $('#coupon').value = ''; drawCoupon(); return requote(); }
+      if (['DISCOUNT_NOT_AUTHORIZED', 'INSUFFICIENT_POINTS', 'POINTS_NEED_CUSTOMER'].includes(e.code)) { UI.toast(e.message, 'danger'); if (e.code === 'DISCOUNT_NOT_AUTHORIZED') $('#disc').value = ''; else $('#pts').value = ''; return requote(); }
+      UI.error(e);
+    }
+  }
+  function drawLines() {
+    $('#lines').innerHTML = cart.length ? cart.map((l, i) => { const ql = quote && quote.lines.find(x => x.productId === l.productId);
+      return `<div class="cart-line"><div class="flex-grow-1"><div class="fw-semibold small">${UI.esc(l.name)}</div><small class="text-muted">${UI.money(l.price)} × ${l.qty}${ql && ql.discount > 0 ? ` · <span class="text-success">−${UI.money(ql.discount)}</span>` : ''}</small></div>
+      <div class="qty-ctl"><button class="btn btn-outline-secondary btn-sm" data-a="dec" data-i="${i}">−</button><b style="min-width:24px;text-align:center">${l.qty}</b><button class="btn btn-outline-secondary btn-sm" data-a="inc" data-i="${i}">+</button></div>
+      <div class="text-end" style="min-width:72px"><b>${UI.money(ql ? ql.lineTotal : l.price * l.qty)}</b></div><button class="btn btn-sm btn-light text-danger" data-a="rm" data-i="${i}"><i class="bi bi-x"></i></button></div>`; }).join('')
+      : '<div class="text-center text-muted py-4">Cart is empty</div>';
+  }
+  $('#lines').onclick = (e) => { const b = e.target.closest('[data-a]'); if (!b) return; const l = cart[b.dataset.i];
+    if (b.dataset.a === 'inc') { if (l.qty + 1 > l.available) return UI.toast(`Only ${l.available} in stock`, 'warning'); l.qty++; } else if (b.dataset.a === 'dec') { l.qty--; if (l.qty <= 0) cart.splice(b.dataset.i, 1); } else cart.splice(b.dataset.i, 1);
+    requote(); };
+  function drawTotals() {
+    const q = quote, z = (v) => UI.money(v || 0);
+    $('#totals').innerHTML = `<div><span>Subtotal</span><span>${z(q && q.subtotal)}</span></div><div class="text-success"><span>Discounts</span><span>−${z(q && q.discountTotal)}</span></div><div><span>Tax</span><span>${z(q && q.taxTotal)}</span></div>
+      ${q && q.pointsToEarn ? `<div class="text-muted small"><span>Points to earn</span><span>${q.pointsToEarn}</span></div>` : ''}<div class="grand"><span>Total</span><span>${z(q && q.grandTotal)}</span></div>`;
+    $('#pay').disabled = !q || !cart.length;
+  }
+  function drawCoupon() { $('#coupon-tag').innerHTML = coupon ? `<span class="badge text-bg-success">Coupon ${UI.esc(coupon)} <a href="#" id="rm-cpn" class="text-white ms-1"><i class="bi bi-x"></i></a></span>` : ''; const r = $('#rm-cpn'); if (r) r.onclick = (e) => { e.preventDefault(); coupon = ''; $('#coupon').value = ''; drawCoupon(); requote(); }; }
+  $('#coupon-btn').onclick = () => { const v = $('#coupon').value.trim(); if (!v) return; coupon = v; drawCoupon(); requote(); };
+  $('#coupon').onkeydown = (e) => { if (e.key === 'Enter') $('#coupon-btn').click(); };
+  $('#disc').onchange = requote; $('#pts').onchange = requote;
+  $('#clear').onclick = () => { cart = []; coupon = ''; $('#coupon').value = ''; $('#disc').value = ''; $('#pts').value = ''; drawCoupon(); requote(); };
+
+  function drawCustomer() {
+    $('#cust-name').textContent = customer ? customer.fullName : 'Guest checkout';
+    $('#cust-extra').textContent = customer ? `${customer.phone || ''} · ${customer.loyaltyPoints} pts${customer.discountPercent > 0 ? ' · ' + customer.discountPercent + '% member discount' : ''}` : '';
+    $('#cust-clear').classList.toggle('d-none', !customer); $('#pts-row').classList.toggle('d-none', !customer || !customer.loyaltyPoints);
+    $('#pts-max').textContent = customer ? 'max ' + customer.loyaltyPoints : ''; $('#pts').max = customer ? customer.loyaltyPoints : 0; $('#pts').value = '';
+  }
+  $('#cust-clear').onclick = () => { customer = null; drawCustomer(); requote(); };
+  $('#cust-btn').onclick = () => {
+    const m = UI.modal(`<div class="modal-header"><h5 class="modal-title">Select customer</h5><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body">
+      <div class="input-group mb-3"><input class="form-control" id="cq" placeholder="Search name, phone or email…" autofocus><button class="btn btn-primary" id="cnew"><i class="bi bi-person-plus"></i> New</button></div><div id="cres" class="list-group"></div></div>`);
+    const pick = (c) => { customer = c; drawCustomer(); m.hide(); requote(); };
+    const run = UI.debounce(async () => { try { const r = await API.get('/api/customers' + API.qs({ q: m.el.querySelector('#cq').value, size: 8 })); m.el.querySelector('#cres').innerHTML = r.content.length ? r.content.map((c, i) => `<button class="list-group-item list-group-item-action" data-i="${i}"><b>${UI.esc(c.fullName)}</b> <small class="text-muted">${UI.esc(c.phone || '')} · ${c.loyaltyPoints} pts</small></button>`).join('') : '<div class="text-muted p-2">No customers found</div>';
+      m.el.querySelectorAll('[data-i]').forEach(b => b.onclick = () => pick(r.content[b.dataset.i])); } catch (e) { UI.error(e); } }, 250);
+    m.el.querySelector('#cq').oninput = run; run();
+    m.el.querySelector('#cnew').onclick = async () => { m.hide(); let created = null;
+      if (await UI.form({ title: 'Register customer', fields: [{ name: 'fullName', label: 'Full name', required: true, maxlength: 120 }, { name: 'phone', label: 'Phone', type: 'tel', col: 6, pattern: '[0-9+\\- ]{7,20}' }, { name: 'email', label: 'Email', type: 'email', col: 6 }],
+        onSubmit: async v => { created = await API.post('/api/customers', v); } })) pick(created); };
+  };
+
+  const METHODS = [['CASH', 'Cash', 'cash-coin'], ['CARD', 'Card', 'credit-card'], ['UPI', 'UPI', 'phone'], ['BANK_TRANSFER', 'Bank transfer', 'bank']];
+  $('#pay').onclick = () => {
+    const total = Number(quote.grandTotal);
+    const m = UI.modal(`<div class="modal-header"><h5 class="modal-title">Payment</h5><button class="btn-close" data-bs-dismiss="modal"></button></div><div class="modal-body">
+      <div class="text-center mb-3"><small class="text-muted">Amount due</small><div class="display-6 fw-bold">${UI.money(total)}</div></div><div class="alert alert-danger d-none" id="perr"></div>
+      ${METHODS.map(([k, n, ic]) => `<div class="row g-2 align-items-center mb-2"><div class="col-4"><i class="bi bi-${ic}"></i> ${n}</div><div class="col-4"><input type="number" min="0" step="0.01" class="form-control" id="amt-${k}" placeholder="0.00"></div>
+        <div class="col-4">${k === 'CASH' ? `<button class="btn btn-sm btn-outline-secondary w-100" id="exact">Exact</button>` : `<input class="form-control" id="ref-${k}" maxlength="80" placeholder="Reference no.">`}</div></div>`).join('')}
+      <hr><div class="d-flex justify-content-between"><span>Tendered</span><b id="tend">${UI.money(0)}</b></div><div class="d-flex justify-content-between"><span id="bal-l">Remaining</span><b id="bal">${UI.money(total)}</b></div>
+      <div class="form-text mt-2">Card / UPI / bank amounts are recorded as entered by the cashier and are not verified against a payment gateway.</div></div>
+      <div class="modal-footer"><button class="btn btn-light" data-bs-dismiss="modal">Back</button><button class="btn btn-success btn-lg" id="confirm" disabled><i class="bi bi-check2-circle"></i> Confirm payment</button></div>`);
+    const g = (id) => m.el.querySelector(id);
+    const recalc = () => { const t = METHODS.reduce((s, [k]) => s + (Number(g('#amt-' + k).value) || 0), 0); const diff = Math.round((t - total) * 100) / 100;
+      g('#tend').textContent = UI.money(t); g('#bal-l').textContent = diff >= 0 ? 'Change to return' : 'Remaining'; g('#bal').textContent = UI.money(Math.abs(diff)); g('#bal').className = diff >= 0 ? 'text-success' : 'text-danger'; g('#confirm').disabled = diff < 0; };
+    METHODS.forEach(([k]) => g('#amt-' + k).oninput = recalc);
+    g('#exact').onclick = () => { g('#amt-CASH').value = total.toFixed(2); recalc(); }; g('#amt-CASH').value = total.toFixed(2); recalc();
+    g('#confirm').onclick = async () => {
+      const payments = METHODS.map(([k]) => ({ method: k, amount: Number(g('#amt-' + k).value) || 0, referenceNo: k === 'CASH' ? null : (g('#ref-' + k).value.trim() || null) })).filter(p => p.amount > 0);
+      const bad = payments.find(p => p.method !== 'CASH' && !p.referenceNo); if (bad) { g('#perr').textContent = 'Enter a reference number for ' + bad.method; g('#perr').classList.remove('d-none'); return; }
+      g('#confirm').disabled = true;
+      try { const sale = await API.post('/api/sales/checkout', Object.assign(body(), { payments })); m.hide(); receipt(sale); cart = []; coupon = ''; $('#coupon').value = ''; $('#disc').value = ''; customer = null; drawCustomer(); drawCoupon(); requote(); loadTiles(); }
+      catch (e) { g('#perr').textContent = e.message; g('#perr').classList.remove('d-none'); g('#confirm').disabled = false; if (e.code === 'INSUFFICIENT_STOCK') { requote(); loadTiles(); } }
+    };
+  };
+  function receiptHtml(s) {
+    return `<div class="c"><h2>${UI.esc(store['store.name'] || 'Store')}</h2><div>${UI.esc(store['store.address'] || '')}</div>${store['store.gstin'] ? `<div>GSTIN: ${UI.esc(store['store.gstin'])}</div>` : ''}</div><hr>
+      <div>Invoice: <b>${UI.esc(s.invoiceNo)}</b></div><div>${UI.dt(s.createdAt)} · ${UI.esc(s.cashierName)}</div><div>Customer: ${UI.esc(s.customerName)}</div><hr>
+      <table>${s.items.map(i => `<tr><td>${UI.esc(i.productName)}<br>${i.quantity} × ${UI.money(i.unitPrice)}</td><td class="r">${UI.money(i.lineTotal)}</td></tr>`).join('')}</table><hr>
+      <table class="tot"><tr><td>Subtotal</td><td class="r">${UI.money(s.subtotal)}</td></tr><tr><td>Discount</td><td class="r">−${UI.money(s.discountTotal)}</td></tr><tr><td>Tax</td><td class="r">${UI.money(s.taxTotal)}</td></tr><tr><td><b>TOTAL</b></td><td class="r"><b>${UI.money(s.grandTotal)}</b></td></tr>
+      ${s.payments.map(p => `<tr><td>${UI.esc(p.method)}${p.referenceNo ? ' (' + UI.esc(p.referenceNo) + ')' : ''}</td><td class="r">${UI.money(p.amount)}</td></tr>`).join('')}<tr><td>Paid</td><td class="r">${UI.money(s.amountPaid)}</td></tr><tr><td>Change</td><td class="r">${UI.money(s.changeGiven)}</td></tr></table>
+      <hr><div class="c">${UI.esc(store['store.footer'] || 'Thank you!')}</div>`;
+  }
+  function receipt(s) {
+    const m = UI.modal(`<div class="modal-header bg-success text-white"><h5 class="modal-title"><i class="bi bi-check-circle"></i> Sale completed</h5><button class="btn-close btn-close-white" data-bs-dismiss="modal"></button></div>
+      <div class="modal-body receipt">${receiptHtml(s)}</div><div class="modal-footer"><button class="btn btn-outline-primary" id="rp">Print receipt</button><a class="btn btn-outline-secondary" target="_blank" href="invoice.html?id=${s.id}">Full invoice</a><a class="btn btn-outline-secondary" target="_blank" href="/api/invoices/${s.id}/pdf">PDF</a><button class="btn btn-primary" data-bs-dismiss="modal">New sale</button></div>`);
+    m.el.querySelector('#rp').onclick = () => UI.printHtml('Receipt ' + s.invoiceNo, receiptHtml(s));
+  }
+  loadTiles(); drawTotals();
+});
+</script>
+</body></html>

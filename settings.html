@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="page-head"><h1>System settings</h1><div class="d-flex gap-2 flex-wrap"></div></div>
+
+<div class="row g-3"><div class="col-lg-7"><div class="card mb-3"><div class="card-header">Store details (printed on invoices)</div><div class="card-body"><form id="sf" class="row g-3">
+ <div class="col-md-8"><label class="form-label">Store name</label><input class="form-control" name="store.name" maxlength="120"></div><div class="col-md-4"><label class="form-label">Phone</label><input class="form-control" name="store.phone" maxlength="30"></div>
+ <div class="col-12"><label class="form-label">Address</label><input class="form-control" name="store.address" maxlength="300"></div><div class="col-md-6"><label class="form-label">GSTIN (optional)</label><input class="form-control" name="store.gstin" maxlength="20"></div>
+ <div class="col-md-6"><label class="form-label">Invoice footer</label><input class="form-control" name="store.footer" maxlength="200"></div>
+ <div class="col-12"><hr class="my-1"><h6>Rules</h6></div>
+ <div class="col-md-4"><label class="form-label">Points per 100 spent</label><input type="number" min="0" step="1" class="form-control" name="loyalty.points_per_100_spent"></div>
+ <div class="col-md-4"><label class="form-label">Value of 1 point</label><input type="number" min="0" step="0.01" class="form-control" name="loyalty.point_value"></div>
+ <div class="col-md-4"><label class="form-label">Cashier max discount %</label><input type="number" min="0" max="100" step="0.5" class="form-control" name="cashier.max_discount_percent"></div>
+ <div class="col-md-4"><label class="form-label">Expiry alert (days)</label><input type="number" min="0" step="1" class="form-control" name="expiry.alert_days"></div>
+ <div class="col-12"><button class="btn btn-primary">Save settings</button></div></form></div></div>
+ <div class="card"><div class="card-header">Store logo</div><div class="card-body d-flex align-items-center gap-3"><img id="logo" class="thumb" style="width:72px;height:72px" alt=""><div><input type="file" class="form-control" id="logo-file" accept="image/png,image/jpeg,image/webp"><div class="form-text">PNG, JPEG or WebP, max 2 MB.</div></div></div></div></div>
+<div class="col-lg-5"><div class="card"><div class="card-header d-flex justify-content-between">Branches<button class="btn btn-sm btn-primary" id="add-b"><i class="bi bi-plus"></i> Add</button></div><div class="table-responsive"><table class="table mb-0"><tbody id="br"></tbody></table></div></div></div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Settings', roles: ['SUPER_ADMIN'] }).then(async () => {
+  const $ = UI.$, sf = $('#sf'); let branches = [];
+  function fill(s) { Array.from(sf.elements).forEach(el => { if (el.name && s[el.name] !== undefined) el.value = s[el.name]; }); if (s['store.logo']) $('#logo').src = '/uploads/' + s['store.logo'] + '?t=' + Date.now(); }
+  try { fill(await API.get('/api/settings')); } catch (e) { UI.error(e); }
+  sf.onsubmit = async (e) => { e.preventDefault(); const v = {}; Array.from(sf.elements).forEach(el => { if (el.name) v[el.name] = el.value; });
+    try { fill(await API.put('/api/settings', v)); UI.ok('Settings saved'); } catch (err) { UI.error(err); } };
+  $('#logo-file').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 2097152) { UI.toast('Image must be 2 MB or smaller', 'danger'); return; }
+    try { fill(await API.upload('/api/settings/logo', f)); UI.ok('Logo updated'); } catch (err) { UI.error(err); } };
+  const bf = [{ name: 'code', label: 'Code', required: true, col: 4, pattern: '[A-Za-z0-9]{2,20}', invalid: '2-20 letters/digits' }, { name: 'name', label: 'Name', required: true, col: 8 }, { name: 'address', label: 'Address' }, { name: 'phone', label: 'Phone', col: 6 }, { name: 'active', label: 'Active', type: 'checkbox' }];
+  async function loadB() { try { branches = await API.get('/api/branches'); } catch (e) { return UI.error(e); }
+    $('#br').innerHTML = branches.map(b => `<tr><td><b>${UI.esc(b.name)}</b> <small class="text-muted">${UI.esc(b.code)}</small><br><small class="text-muted">${UI.esc(b.address || '')}</small></td><td>${UI.badge(b.active ? 'ACTIVE' : 'INACTIVE')}</td><td class="text-end"><button class="btn btn-sm btn-light" data-id="${b.id}"><i class="bi bi-pencil"></i></button></td></tr>`).join(''); }
+  $('#br').onclick = async (e) => { const b = e.target.closest('[data-id]'); if (!b) return; const br = branches.find(x => x.id == b.dataset.id); if (await UI.form({ title: 'Edit branch', fields: bf, values: br, onSubmit: v => API.put('/api/branches/' + br.id, v) })) { UI.ok('Branch updated'); loadB(); } };
+  $('#add-b').onclick = async () => { if (await UI.form({ title: 'Add branch', fields: bf, values: { active: true }, onSubmit: v => API.post('/api/branches', v) })) { UI.ok('Branch added'); loadB(); } };
+  loadB();
+});
+</script>
+</body></html>

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reports · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="page-head"><h1>Reports & analytics</h1><div class="d-flex gap-2 flex-wrap"><button class="btn btn-outline-secondary" id="csv"><i class="bi bi-filetype-csv"></i> CSV</button><button class="btn btn-outline-secondary" id="xlsx"><i class="bi bi-file-earmark-excel"></i> Excel</button><button class="btn btn-outline-secondary" id="print"><i class="bi bi-printer"></i> Print</button></div></div>
+
+<div class="row g-3 mb-3" id="sum"></div>
+<div class="card mb-3"><div class="toolbar">
+ <select id="type" class="form-select" style="min-width:230px"><optgroup label="Sales & revenue"><option value="sales">Sales (daily / weekly / monthly / annual)</option><option value="profit">Profit & revenue</option><option value="products">Product-wise sales</option><option value="categories">Category-wise sales</option><option value="employees">Employee sales</option><option value="customers">Customer purchases</option></optgroup>
+ <optgroup label="Money"><option value="payments">Payments</option><option value="returns">Returns & refunds</option></optgroup><optgroup label="Stock & purchasing"><option value="inventory">Inventory valuation</option><option value="low-stock">Low stock</option><option value="stock-audit">Stock audit (movements)</option><option value="purchases">Purchases</option><option value="suppliers">Suppliers</option></optgroup></select>
+ <select id="grp" class="form-select"><option value="day">By day</option><option value="week">By week</option><option value="month">By month</option><option value="year">By year</option></select>
+ <input type="date" id="from" class="form-control"><input type="date" id="to" class="form-control"><input id="filter" class="form-control" placeholder="Filter rows…">
+ <button class="btn btn-primary" id="run"><i class="bi bi-play-fill"></i> Run</button></div>
+ <div class="card-body d-none" id="chart-card"><div class="chart-box"><canvas id="chart"></canvas></div></div></div>
+<div class="card"><div class="card-header" id="rtitle">Report</div><div class="table-responsive"><table class="table table-hover mb-0" id="rtable"></table></div></div>
+<p class="text-muted small mt-3 mb-0" id="notes"></p>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Reports', roles: Layout.ROLES.MGMT }).then(() => {
+  const $ = UI.$; let data = null, chart = null, sortCol = -1, sortDir = 1;
+  const d = new Date(); $('#from').value = new Date(d.getFullYear(), d.getMonth(), 2).toISOString().slice(0, 10); $('#to').value = UI.today();
+  const MONEY = /sales|total|tax|discount|cost|value|revenue|profit|paid|balance|refund|spent|collected|net|price|average|outstanding|salary/i;
+  const grouped = () => ['sales', 'profit'].includes($('#type').value);
+  const NOTES = { profit: 'Net revenue = (unit price × qty − discounts) of units not returned, excluding tax. Cost of goods uses the unit cost captured at sale time. Gross profit = net revenue − cost of goods. Returns are attributed to the original sale date. Voided sales are excluded.',
+    sales: 'Billed total = gross sales − discounts + tax, before returns. Voided sales are excluded.', inventory: 'Current stock levels at the time the report is run (date range does not apply).', 'low-stock': 'Current stock levels (date range does not apply).' };
+  const q = (fmt) => `/api/reports/${$('#type').value}` + API.qs({ from: $('#from').value, to: $('#to').value, groupBy: grouped() ? $('#grp').value : undefined, format: fmt });
+  function render() {
+    if (!data) return; const f = $('#filter').value.toLowerCase();
+    let rows = data.rows.filter(r => !f || r.some(v => String(v == null ? '' : v).toLowerCase().includes(f)));
+    if (sortCol >= 0) rows = rows.slice().sort((a, b) => { const x = a[sortCol], y = b[sortCol]; return (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) * sortDir; });
+    $('#rtitle').textContent = data.title + ` — ${rows.length} row(s)`;
+    $('#rtable').innerHTML = `<thead><tr>${data.columns.map((c, i) => `<th class="sortable ${typeof (data.rows[0] || [])[i] === 'number' ? 'text-end' : ''}" data-i="${i}">${UI.esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(r => `<tr>${r.map((v, i) => `<td class="${typeof v === 'number' ? 'text-end' : ''}">${typeof v === 'number' ? (MONEY.test(data.columns[i]) ? UI.money(v) : UI.num(v)) : UI.esc(v == null ? '' : v)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${data.columns.length}" class="text-center text-muted py-5">No data for this selection</td></tr>`}</tbody>`;
+    $('#rtable thead').onclick = (e) => { const th = e.target.closest('th'); if (!th) return; const i = Number(th.dataset.i); sortDir = sortCol === i ? -sortDir : 1; sortCol = i; render(); };
+  }
+  function drawChart() {
+    const t = $('#type').value, show = grouped() && data.rows.length > 0; $('#chart-card').classList.toggle('d-none', !show); if (chart) { chart.destroy(); chart = null; } if (!show) return;
+    const col = (n) => data.columns.indexOf(n), mk = (n, c, ty) => ({ label: n, data: data.rows.map(r => Number(r[col(n)])), backgroundColor: c, borderColor: c, type: ty });
+    const sets = t === 'sales' ? [mk('Billed total', '#4f46e5', 'bar')] : [mk('Net revenue', '#4f46e5', 'bar'), mk('Cost of goods', '#f59e0b', 'bar'), mk('Gross profit', '#10b981', 'line')];
+    chart = new Chart($('#chart'), { data: { labels: data.rows.map(r => String(r[0])), datasets: sets }, options: { maintainAspectRatio: false } });
+  }
+  async function run() {
+    $('#grp').classList.toggle('d-none', !grouped()); sortCol = -1;
+    $('#rtable').innerHTML = '<tbody><tr><td class="text-center py-5"><div class="spinner-border spinner-border-sm text-primary"></div> Running…</td></tr></tbody>';
+    try { data = await API.get(q('json')); render(); drawChart(); $('#notes').textContent = NOTES[$('#type').value] || ''; } catch (e) { UI.error(e); $('#rtable').innerHTML = ''; }
+    try { const s = await API.get('/api/reports/summary' + API.qs({ from: $('#from').value, to: $('#to').value }));
+      $('#sum').innerHTML = UI.stat('Invoices', UI.num(s.invoices), 'receipt') + UI.stat('Billed total', UI.money(s.billedTotal), 'cash-stack', 'success') + UI.stat('Net revenue (ex-tax)', UI.money(s.netRevenue), 'graph-up', 'info') + UI.stat('Gross profit', UI.money(s.grossProfit), 'piggy-bank', 'warning'); } catch (e) { /* ignore */ }
+  }
+  $('#run').onclick = run; $('#type').onchange = run; $('#grp').onchange = run; $('#filter').oninput = UI.debounce(render, 200);
+  $('#csv').onclick = () => UI.download(q('csv'), `report-${$('#type').value}.csv`); $('#xlsx').onclick = () => UI.download(q('xlsx'), `report-${$('#type').value}.xlsx`);
+  $('#print').onclick = () => { if (data) UI.printHtml(data.title, `<h2>${UI.esc(data.title)}</h2><p>${$('#from').value} to ${$('#to').value}</p>` + $('#rtable').outerHTML); };
+  run();
+});
+</script>
+</body></html>

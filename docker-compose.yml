@@ -1,0 +1,42 @@
+# docker compose up -d            -> MySQL only (run the app with Maven / run.bat)
+# docker compose --profile app up -d --build   -> MySQL + the app on http://localhost:8080
+# Required variables (put them in .env next to this file): MYSQL_ROOT_PASSWORD, DB_PASSWORD, JWT_SECRET, BOOTSTRAP_ADMIN_EMAIL, BOOTSTRAP_ADMIN_PASSWORD
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: retail-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: retail_user
+      MYSQL_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      MYSQL_DATABASE: retail_db
+    ports: ["3306:3306"]
+    volumes:
+      - retail-data:/var/lib/mysql
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    profiles: ["app"]
+    build: .
+    container_name: retail-app
+    depends_on:
+      mysql: { condition: service_healthy }
+    ports: ["8080:8080"]
+    environment:
+      DB_URL: jdbc:mysql://mysql:3306/retail_db?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
+      DB_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      STORE_NAME: ${STORE_NAME:-My Retail Store}
+      UPLOAD_DIR: /app/uploads
+    volumes:
+      - retail-uploads:/app/uploads
+volumes:
+  retail-data:
+  retail-uploads:

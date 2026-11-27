@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sale details · Retail Management</title>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
+<link href="css/app.css" rel="stylesheet"></head>
+<body>
+<div id="content" class="d-none">
+<div class="page-head"><h1><span id="ttl">Sale</span></h1><div class="d-flex gap-2 flex-wrap"><span id="actions" class="d-flex gap-2 flex-wrap"></span><a class="btn btn-light" href="sales.html"><i class="bi bi-arrow-left"></i> Back</a></div></div>
+
+<div class="row g-3"><div class="col-lg-8"><div class="card mb-3"><div class="card-header">Items</div><div class="table-responsive"><table class="table mb-0"><thead><tr><th>Product</th><th class="text-end">Qty</th><th class="text-end">Returned</th><th class="text-end">Unit price</th><th class="text-end">Discount</th><th class="text-end">Tax</th><th class="text-end">Total</th></tr></thead><tbody id="items"></tbody></table></div></div>
+<div class="card"><div class="card-header">Payments</div><div class="table-responsive"><table class="table mb-0"><thead><tr><th>Method</th><th class="text-end">Amount</th><th>Reference</th><th>Verification</th><th>Status</th></tr></thead><tbody id="pays"></tbody></table></div></div></div>
+<div class="col-lg-4"><div class="card mb-3"><div class="card-body" id="info"></div></div><div class="card"><div class="card-body totals" id="tot"></div></div></div></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script src="js/api.js"></script><script src="js/ui.js"></script><script src="js/layout.js"></script>
+<script>
+Layout.init({ title: 'Sale details', roles: Layout.ROLES.SELL }).then(async () => {
+  const $ = UI.$, id = UI.params().id, mgmt = Layout.has('SUPER_ADMIN', 'ADMIN', 'MANAGER'); let s;
+  try { s = await API.get('/api/sales/' + id); } catch (e) { return UI.error(e); }
+  $('#ttl').innerHTML = `${UI.esc(s.invoiceNo)} ${UI.badge(s.status)}`;
+  $('#items').innerHTML = s.items.map(i => `<tr><td><b>${UI.esc(i.productName)}</b><br><small class="text-muted">${UI.esc(i.sku)}</small></td><td class="text-end">${i.quantity}</td><td class="text-end">${i.returnedQuantity || '—'}</td><td class="text-end">${UI.money(i.unitPrice)}</td><td class="text-end">${UI.money(i.discountAmount)}</td><td class="text-end">${UI.money(i.taxAmount)} <small class="text-muted">(${i.taxPercent}%)</small></td><td class="text-end">${UI.money(i.lineTotal)}</td></tr>`).join('');
+  $('#pays').innerHTML = s.payments.map(p => `<tr><td>${UI.esc(p.method)}</td><td class="text-end">${UI.money(p.amount)}</td><td>${UI.esc(p.referenceNo || '—')}</td><td>${UI.badge(p.verification)}</td><td>${UI.badge(p.status)}</td></tr>`).join('') || '<tr><td colspan="5" class="text-muted text-center">No payment due</td></tr>';
+  $('#info').innerHTML = `<dl class="row mb-0 small"><dt class="col-5">Date</dt><dd class="col-7">${UI.dt(s.createdAt)}</dd><dt class="col-5">Branch</dt><dd class="col-7">${UI.esc(s.branchName)}</dd><dt class="col-5">Cashier</dt><dd class="col-7">${UI.esc(s.cashierName)}</dd><dt class="col-5">Customer</dt><dd class="col-7">${UI.esc(s.customerName)} ${UI.esc(s.customerPhone || '')}</dd>
+    <dt class="col-5">Coupon</dt><dd class="col-7">${UI.esc(s.couponCode || '—')}</dd><dt class="col-5">Points</dt><dd class="col-7">+${s.loyaltyPointsEarned} / −${s.loyaltyPointsRedeemed}</dd>${s.voidReason ? `<dt class="col-5">Void reason</dt><dd class="col-7 text-danger">${UI.esc(s.voidReason)}</dd>` : ''}</dl>`;
+  $('#tot').innerHTML = `<div><span>Subtotal</span><span>${UI.money(s.subtotal)}</span></div><div><span>Discount</span><span>−${UI.money(s.discountTotal)}</span></div><div><span>Tax</span><span>${UI.money(s.taxTotal)}</span></div><div class="grand"><span>Total</span><span>${UI.money(s.grandTotal)}</span></div><div><span>Paid</span><span>${UI.money(s.amountPaid)}</span></div><div><span>Change</span><span>${UI.money(s.changeGiven)}</span></div>`;
+  const a = [`<a class="btn btn-primary" href="invoice.html?id=${s.id}"><i class="bi bi-printer"></i> Invoice</a>`, `<a class="btn btn-outline-secondary" target="_blank" href="/api/invoices/${s.id}/pdf"><i class="bi bi-file-earmark-pdf"></i> PDF</a>`];
+  if (mgmt && ['COMPLETED', 'PARTIALLY_RETURNED'].includes(s.status)) a.push(`<a class="btn btn-outline-warning" href="returns.html?invoice=${encodeURIComponent(s.invoiceNo)}"><i class="bi bi-arrow-return-left"></i> Return items</a>`);
+  if (mgmt && s.status === 'COMPLETED') a.push('<button class="btn btn-outline-danger" id="void">Void sale</button>');
+  $('#actions').innerHTML = a.join('');
+  const v = $('#void'); if (v) v.onclick = async () => { if (await UI.form({ title: 'Void sale ' + s.invoiceNo, submitText: 'Void sale', intro: '<div class="alert alert-warning">Stock is restored and payments are marked refunded. The record is kept for audit.</div>', fields: [{ name: 'reason', label: 'Reason', required: true, maxlength: 300 }], onSubmit: r => API.post(`/api/sales/${s.id}/void`, r) })) { UI.ok('Sale voided'); location.reload(); } };
+});
+</script>
+</body></html>
